@@ -1,6 +1,6 @@
 (package
   (name (glasnost))
-  (version "0.4.0")
+  (version "0.4.1")
   (description "A site that is made as it is read: samizdat pages, generated when asked for and kept until their sources change; folders as menus, as Gopher had them.")
   (license "MPL-2.0")
 
@@ -12,8 +12,10 @@
     ;; allocates a third less for each request. 0.10.1 names the types its
     ;; only lists use, which Bjolang 0.1.0 requires. 0.12.0 uses
     ;; string-find, char->int and vec-contains?, as Bjolang names them.
+    ;; 0.12.2 holds the path's pieces as StringSlices, since Bjolang removed
+    ;; substring/slice.
     (package (name (bjoweb))
-             (version (version-at-least "0.12.1"))
+             (version (version-at-least "0.12.2"))
              (source (git (url "https://github.com/bjoli/bjoweb"))))
     ;; The highlighter, and the style sheet for its classes. samizdat, which is
     ;; in Bjolang's distribution, takes it as a function. 0.1.1

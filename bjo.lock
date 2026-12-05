@@ -1,8 +1,8 @@
 (lock
   (locked
-    (package (name (bjoweb)) (version "0.12.1")
+    (package (name (bjoweb)) (version "0.12.2")
              (source (git (url "https://github.com/bjoli/bjoweb")))
-             (commit "99c05ede94b447d266b5bb4a9b7dc505973fc63a"))
+             (commit "acf23b4eb2d1a00c4d58cca4c42fb098fcba1326"))
     (package (name (net websocket)) (version "0.6.1")
              (source (git (url "https://github.com/bjoli/websocket")))
              (commit "8624a7af19727d274d2c771884cb7dc93f4b8bba"))
