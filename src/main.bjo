@@ -25,9 +25,9 @@
 
 (: parse-port (-> string (Option int)))
 (defun (parse-port s)
-  (match (try (string->int s) #:catch (System.Exception))
-    ((Ok n) (if (and (> n 0) (< n 65536)) (Some n) None))
-    ((Err e) None)))
+  (match (string->int s)
+    ((Some n) (if (and (> n 0) (< n 65536)) (Some n) None))
+    (None None)))
 
 (: parse-options (-> (Vec string) (Result string Options)))
 (defun (parse-options args)
