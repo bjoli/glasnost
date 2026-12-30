@@ -27,7 +27,7 @@
 (defun (has? html piece) (string-contains? html piece))
 
 (: count-of (-> string string int))
-(defun (count-of html piece) (- (vec-length (string-split html piece)) 1))
+(defun (count-of html piece) (- (iarray-length (string-split html piece)) 1))
 
 (: manual string)
 (def manual "@toc[#:depth 2]

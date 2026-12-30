@@ -1,11 +1,11 @@
 (lock
   (locked
-    (package (name (bjoweb)) (version "0.12.2")
+    (package (name (bjoweb)) (version "0.12.5")
              (source (git (url "https://github.com/bjoli/bjoweb")))
-             (commit "acf23b4eb2d1a00c4d58cca4c42fb098fcba1326"))
-    (package (name (net websocket)) (version "0.6.1")
+             (commit "2fe354ea4fde341b34847a51c3b73536030d37d9"))
+    (package (name (net websocket)) (version "0.6.2")
              (source (git (url "https://github.com/bjoli/websocket")))
-             (commit "8624a7af19727d274d2c771884cb7dc93f4b8bba"))
-    (package (name (textmate-bjolang)) (version "0.2.4")
+             (commit "283bc9410c0588269de340e79708c934031dc781"))
+    (package (name (textmate-bjolang)) (version "0.2.6")
              (source (git (url "https://rikspucko.koketteriet.se/bjoli/textmate-bjolang")))
-             (commit "c823f759c54ecaa9237c0167e0ada024eb4ee3a097f4fe6728815f9458d2da35"))))
+             (commit "501f0a55a0be11405202dddb323c1df05707a988acd6a0bb8ac5c65d766998ce"))))

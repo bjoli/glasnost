@@ -112,7 +112,8 @@
   (def mine (record-ref site cache))
   (def caches (parent-of mine))
   (def old (if (directory-exists? caches)
-               (loop (:for dir (vec-map path->string/lossy (raise-err (directory-subdirectories caches))))
+               (loop (:for dir-path (raise-err (directory-subdirectories caches)))
+                     (:let dir (path->string/lossy dir-path))
                      (:when (and (not (= dir mine)) (fingerprint-name? (name-in-folder dir))))
                      (:acc (vecing dir)))
                (vec-empty)))
@@ -125,7 +126,7 @@
 
 (: path-parts (-> string (Vec string)))
 (defun (path-parts rel)
-  (vec-filter (fun (s) (not (string-empty? s))) (string-split (string-replace rel "\\" "/") "/")))
+  (vec-filter (fun (s) (not (string-empty? s))) (iarray->vec (string-split (string-replace rel "\\" "/") "/"))))
 
 ;; A path relative to the site that does not leave it.
 (: inside-site? (-> string bool))
@@ -273,7 +274,7 @@
 
 (: path-lines (-> string (Vec string)))
 (defun (path-lines text)
-  (vec-filter (fun (l) (not (string-empty? l))) (string-split text "\n")))
+  (vec-filter (fun (l) (not (string-empty? l))) (iarray->vec (string-split text "\n"))))
 
 ;; Written beside where it goes, and moved there: a reader finds the old one
 ;; or the new one, and never half of either.

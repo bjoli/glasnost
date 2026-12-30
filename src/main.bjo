@@ -68,7 +68,7 @@
   (Tuple site (clear-old-caches! site)))
 
 (defbjo (main args)
-  (match (parse-options args)
+  (match (parse-options (iarray->vec args))
     ((Err why)
      (println why)
      (println usage)

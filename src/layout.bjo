@@ -40,14 +40,14 @@
 ;; and a theme's bold and italic go with everything else about fonts.
 (: code-colours (-> TmHighlighter string))
 (defun (code-colours hl)
-  (def rules (vec-remove-at (string-split (highlighter-css hl #:selector "pre.tm") "\n") 0))
+  (def rules (vec-remove-at (iarray->vec (string-split (highlighter-css hl #:selector "pre.tm") "\n")) 0))
   (string-join
     (loop (:for rule rules)
           (:let halves (string-split (string-replace rule "}" "") "{"))
           (:let colours (vec-filter (fun (d) (string-starts-with? d "color:"))
-                                    (string-split (vec-ref halves 1) ";")))
+                                    (iarray->vec (string-split (iarray-ref halves 1) ";"))))
           (:when (not (vec-empty? colours)))
-          (:acc (vecing (str (vec-ref halves 0) "{" (string-join colours ";") "}"))))
+          (:acc (vecing (str (iarray-ref halves 0) "{" (string-join colours ";") "}"))))
     "\n"))
 
 ;; The colours of code: Light+ for a reader who prefers light, Dark+ for one

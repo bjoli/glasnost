@@ -42,9 +42,11 @@
 (: copy-tree! (-> string string void))
 (defun (copy-tree! from to)
   (raise-err (directory-create to))
-  (loop (:for f (vec-map path->string/lossy (raise-err (directory-files from))))
+  (loop (:for fp (raise-err (directory-files from)))
+        (:let f (path->string/lossy fp))
         (:do (copy-file! f (path-combine to (name-in-folder f)) #t)))
-  (loop (:for d (vec-map path->string/lossy (raise-err (directory-subdirectories from))))
+  (loop (:for dp (raise-err (directory-subdirectories from)))
+        (:let d (path->string/lossy dp))
         (:do (copy-tree! d (path-combine to (name-in-folder d))))))
 
 (: work string)
