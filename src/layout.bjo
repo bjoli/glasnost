@@ -24,16 +24,12 @@
 
 (import (std prelude))
 (import (only (samizdat html) Html html-options escape-html escape-attribute))
-(import (only (textmate-bjolang core) TmHighlighter highlighter highlighter-css code->node))
+(import (only (textmate-bjolang core) TmHighlighter highlighter highlighter-css))
+(import (only (glasnost code) highlighted light-highlighter))
 
 ;; One step of the path line: what it says, and where it goes — "" for the
 ;; last one, which is the page itself and not a link.
 (type (: Crumb (Alias (Tuple string string))))
-
-;; What colours code, by class; built once, since reading grammars is slow.
-;; Light+'s, although for classes the theme only matters to the style sheet.
-(: code-highlighter TmHighlighter)
-(def code-highlighter (highlighter #:theme 'light-plus))
 
 ;; A theme's colours for the classes, under pre.tm. Only the colours: the
 ;; first rule, the <pre>'s own colours, is left to the style sheet around it,
@@ -54,7 +50,7 @@
 ;; who prefers dark.
 (: code-css string)
 (def code-css
-  (str "@media (prefers-color-scheme: light) {\n" (code-colours code-highlighter) "\n}\n"
+  (str "@media (prefers-color-scheme: light) {\n" (code-colours light-highlighter) "\n}\n"
        "@media (prefers-color-scheme: dark) {\n" (code-colours (highlighter #:theme 'dark-plus)) "\n}"))
 
 ;; How a document is written: its code blocks coloured by class, for the
@@ -62,7 +58,7 @@
 (: page-html Html)
 (def page-html
   (html-options #:highlighter
-    (Some (fun (lang code) (Some (code->node code-highlighter lang code #:style 'classes))))))
+    (Some (fun (lang code) (Some (highlighted lang code))))))
 
 ;; Colours, a column and some space, light and dark.
 (: page-css string)

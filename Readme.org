@@ -149,6 +149,10 @@ goes and moved there, so that a reader never gets half of one. A kept page is
 sent from its file as it is, as any other file is, and never read into memory
 whole.
 
+Colouring code is most of the time it takes to make a page. The coloured
+blocks are remembered while glasnost runs, up to about 60 MB of them, so a page that
+is made again colours only the blocks that have changed.
+
 A page that cannot be made is answered 500, with what samizdat said — the
 file, the line, the command — and is not kept.
 
@@ -157,6 +161,7 @@ file, the line, the command — and is not kept.
 | ~(glasnost site)~        | URLs, the cache, making pages; the ~@include~ a site has    |
 | ~(glasnost index)~       | what a folder's menu lists, and in what order               |
 | ~(glasnost layout)~      | the page around it all, its style sheet, and code's colours |
+| ~(glasnost code)~        | the coloured code blocks, and the highlighters              |
 | ~(glasnost server)~      | a bjoweb router for a site                                  |
 | ~(glasnost fingerprint)~ | the hash of the code                                        |
 
@@ -169,6 +174,7 @@ commands of its own.
 bjo run tests/site.bjo
 bjo run tests/example.bjo
 bjo run tests/toc.bjo
+bjo run tests/code.bjo
 #+END_SRC
 
 The site in ~tests/site~ is copied to ~tests/cache/~ and changed there: URLs,

@@ -1,0 +1,98 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+;; glasnost/src/code.bjo — the module (glasnost code).
+;;
+;; Colours the code blocks of pages, by class names. Colouring is most of the
+;; time it takes to make a page, so:
+;;
+;; - A block is remembered by its language and its text. A page that is made
+;;   again colours only the blocks that have changed.
+;; - There are several highlighters. One colours a single block at a time, as
+;;   its grammars can only be used by one thread, and pages that are made at
+;;   the same time would otherwise wait for each other.
+
+(export highlighted light-highlighter Blocks no-blocks find-block keep-block)
+
+(import (std prelude))
+(import (std atomic))
+(import (only (std os) processor-count))
+(import (only (text xml) Node))
+(import (only (textmate-bjolang core) TmHighlighter highlighter code->node))
+
+;; ---------------------------------------------------------------------------
+;; The blocks remembered
+;; ---------------------------------------------------------------------------
+
+;; Coloured blocks, by language and text, in two halves.
+;; - `size` is the length of the text in `newer`. When that is over the
+;;   limit, `newer` becomes `older`, and what was in `older` is forgotten.
+(type (: Blocks (Record (: newer (Map (Tuple string string) Node))
+                        (: older (Map (Tuple string string) Node))
+                        (: size int))))
+
+(: no-blocks Blocks)
+(def no-blocks (Blocks (newer (map-empty)) (older (map-empty)) (size 0)))
+
+;; The block, and whether it is in the older half.
+(: find-block (-> Blocks (Tuple string string) (Option (Tuple Node bool))))
+(defun (find-block blocks key)
+  (match (map-try-ref (record-ref blocks newer) key)
+    ((Some node) (Some (Tuple node #f)))
+    (None (option-map (fun (node) (Tuple node #t)) (map-try-ref (record-ref blocks older) key)))))
+
+;; `blocks` with `node` in the newer half, which holds `limit` bytes of text.
+(: keep-block (-> int (Tuple string string) Node Blocks Blocks))
+(defun (keep-block limit key node blocks)
+  (def (Tuple _ text) key)
+  (def newer (record-ref blocks newer))
+  (def size (+ (record-ref blocks size) (string-length text)))
+  (cond
+    ((map-contains? newer key) blocks)
+    ((> size limit)
+     (Blocks (newer (map-set (map-empty) key node)) (older newer) (size (string-length text))))
+    (else (record-set blocks (newer (map-set newer key node)) (size size)))))
+
+;; The bytes of text that one half may hold. A byte of code takes about 60
+;; bytes coloured, so the two halves take 60 MB at most.
+(: half-limit int)
+(def half-limit 500000)
+
+(: blocks (Atomic Blocks))
+(def blocks (make-atomic no-blocks))
+
+;; ---------------------------------------------------------------------------
+;; The highlighters
+;; ---------------------------------------------------------------------------
+
+;; Light+'s, although for classes the theme only matters to the style sheet.
+;; They are made once, since reading grammars is slow. Each reads the grammar
+;; of a language the first time it colours that language.
+(: highlighters (Vec TmHighlighter))
+(def highlighters
+  {vecing (highlighter #:theme 'light-plus) (:for _ (range 0 (max 1 (min 6 (processor-count)))))})
+
+(: light-highlighter TmHighlighter)
+(def light-highlighter (vec-ref highlighters 0))
+
+(: turn (Atomic uint))
+(def turn (make-atomic (cast uint 0)))
+
+;; The highlighters take turns.
+(: next-highlighter (-> TmHighlighter))
+(defun (next-highlighter)
+  (vec-ref highlighters
+           (cast int (% (atomic-increment! turn) (cast uint (vec-length highlighters))))))
+
+;; The `<pre>` of some code in the language `language`, coloured by class.
+(: highlighted (-> string string Node))
+(defun (highlighted language text)
+  (def key (Tuple language text))
+  (def (Tuple node keep?)
+    (match (find-block (atomic-ref blocks) key)
+      ((Some found) found)
+      (None (Tuple (code->node (next-highlighter) language text #:style 'classes) #t))))
+  (when keep?
+    (ignore (atomic-update! blocks (fun (b) (keep-block half-limit key node b)))))
+  node)

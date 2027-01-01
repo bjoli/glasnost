@@ -1,0 +1,70 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+;; glasnost/tests/code.bjo — the coloured code blocks that are remembered.
+;;
+;;     bjo run tests/code.bjo
+
+(import (std prelude))
+(import (std simpletest))
+(import (only (text xml) Node xml-text node=?))
+(import (only (textmate-bjolang core) code->node))
+(import (glasnost code))
+
+(: key (-> string (Tuple string string)))
+(defun (key text) (Tuple "scheme" text))
+
+;; `blocks` with each text kept in turn, where a half holds 10.
+(: kept (-> (List string) Blocks Blocks))
+(defun (kept texts blocks)
+  (loop (:for t texts)
+        (:acc b (folding blocks (keep-block 10 (key t) (xml-text t) b)))
+    => b))
+
+;; Where a text is: "newer", "older" or "gone".
+(: place (-> Blocks string string))
+(defun (place blocks text)
+  (match (find-block blocks (key text))
+    ((Some (Tuple _ #f)) "newer")
+    ((Some (Tuple _ #t)) "older")
+    (None "gone")))
+
+(: places (-> Blocks (List string) (List string)))
+(defun (places blocks texts) {listing (place blocks t) (:for t texts)})
+
+(defun (main)
+  (def two (kept (list "aaaa" "bbbb") no-blocks))
+  (expect "both are kept" (places two (list "aaaa" "bbbb" "cccc")) (list "newer" "newer" "gone"))
+  (expect "the language is part of it" (none? (find-block two (Tuple "json" "aaaa"))) #t)
+  (def three (kept (list "cccc") two))
+  (expect "a full half becomes the older one"
+          (places three (list "aaaa" "bbbb" "cccc"))
+          (list "older" "older" "newer"))
+  (def used (kept (list "aaaa") three))
+  (expect "one that is used again is in both" (place used "aaaa") "newer")
+  (expect "then the older half is forgotten"
+          (places (kept (list "dddd") used) (list "aaaa" "bbbb" "cccc" "dddd"))
+          (list "older" "gone" "older" "newer"))
+  (expect "the same block twice takes no room"
+          (places (kept (list "aaaa" "aaaa" "aaaa" "bbbb") no-blocks) (list "aaaa" "bbbb"))
+          (list "newer" "newer"))
+  (expect "one larger than a half is kept alone"
+          (places (kept (list "aaaa" "a block of more than ten") no-blocks)
+                  (list "aaaa" "a block of more than ten"))
+          (list "older" "newer"))
+
+  ;; The blocks are the highlighter's own, made once.
+  (def texts {listing #"(def x${i} \"<${i}>\") ; ${(* i i)}" (:for i (range 0 40))})
+  (defun (plain t) (code->node light-highlighter "scheme" t #:style 'classes))
+  (expect "coloured as the highlighter does"
+          (all? (fun (t) (node=? (highlighted "scheme" t) (plain t))) texts)
+          #t)
+  (expect "the second time it is the same block"
+          (all? (fun (t) (eq? (highlighted "scheme" t) (highlighted "scheme" t))) texts)
+          #t)
+  (expect "a language that is not known is plain text"
+          (node=? (highlighted "no-such" "a < b")
+                  (code->node light-highlighter "no-such" "a < b" #:style 'classes))
+          #t)
+  0)
