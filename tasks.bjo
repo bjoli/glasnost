@@ -3,6 +3,7 @@
 (export container)
 
 (import (std prelude))
+(import (std run))
 (import (bjo task))
 
 ;; Returns #t when `program` is a file in a directory on PATH.
@@ -60,6 +61,26 @@
     ((on-path? "podman") (Some ["podman"]))
     (else None)))
 
+;; What podman says of an image, in its `--format`, or None when there is no
+;; such image.
+(: (-> (Vec string) string string (Option string)) #:sync)
+(defun (image-says podman image format)
+  (def argv (vec-append podman ["image" "inspect" "--format" format image]))
+  (match (run/string '(errors-into-file "/dev/null" (env ,argv)))
+    ((Ok said) (Some (string-trim said)))
+    ((Err _) None)))
+
+;; Removes the image `old`, which `image` was the name of before it was built
+;; again. It is kept when it is the same image still, when it has another name,
+;; and when podman refuses, as it does while a container uses it.
+(: (-> (Vec string) string string void) #:sync)
+(defun (remove-old-image! podman image old)
+  (when (and (not (= (image-says podman image "{{.Id}}") (Some old)))
+             (= (image-says podman old "{{len .RepoTags}}") (Some "0")))
+    (match (task-run (vec-append podman ["rmi" old]))
+      ((Ok 0) (println "container: removed the old image"))
+      (_ (println "container: the new image is built, but the old one could not be removed")))))
+
 (:doc container
   (summary "Builds a podman image of glasnost from container/Containerfile.")
   (key #:image "The name of the image.")
@@ -76,8 +97,11 @@
     Inside a toolbox or distrobox, the host's podman builds the image. When
     there is no podman, the task prints the command to build the image with
     on a machine that has one.
+
+    The image that had the name before is removed when the new one is built,
+    unless a container uses it or it has another name.
     """))
-(: (-> (#:image string) void))
+(: (-> (#:image string) void) #:sync)
 (defun (container #:image "glasnost")
   (def here (path-absolute "container"))
   (task-run! ["bjo" "publish" "--whole-stdlib" "-o" (path-combine here "app")])
@@ -88,8 +112,12 @@
   (def build ["build" "-t" image "-f" (path-combine here "Containerfile") here])
   (match (podman-command)
     ((Some podman)
+     (def old (image-says podman image "{{.Id}}"))
      (println #"container: ${(string-join podman " ")} build -t ${image}")
-     (task-run! (vec-append podman build)))
+     (task-run! (vec-append podman build))
+     (match old
+       ((Some id) (remove-old-image! podman image id))
+       (None unit)))
     (None
      (println "container: no podman here. On a machine that has one, build with")
      (println #"  podman ${(string-join build " ")}"))))
