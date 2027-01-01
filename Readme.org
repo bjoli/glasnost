@@ -1,16 +1,21 @@
 * glasnost — a site that is made as it is read
 
-glasnost serves a folder of [[https://github.com/bjoli/samizdat][samizdat]] documents as a web site. Nothing is
-built beforehand: a page is made from its ~.sz~ the first time it is asked
-for, kept, and served as it was kept until something it was made from
-changes. A folder is a menu of what is in it, as Gopher had them.
+glasnost serves a folder of [[https://github.com/bjoli/samizdat][samizdat]] documents as a web site. Nothing has
+to be built: a page is made from its ~.sz~, kept, and served as it was kept
+until something it was made from changes. A folder is a menu of what is in
+it, as Gopher had them. The whole site can be searched.
 
 #+BEGIN_SRC text
 bjo build
-bjo run . SITE [--cache DIR] [--port N] [--host H]
+bjo run . SITE [--cache DIR] [--port N] [--host H] [--lazy]
 #+END_SRC
 
 It listens on 127.0.0.1:8080 unless told otherwise. Ctrl-C stops it.
+
+When it starts, it makes every page that is not kept, several at a time, and
+says which could not be made. It answers while it does; a page that is asked
+for before its turn is made at once. With ~--lazy~ a page is made the first
+time it is asked for, and the first search makes the rest.
 
 ** An example
 
@@ -112,12 +117,44 @@ A folder whose ~index.sz~ is the whole page says so, and has no menu:
 What is in it is still served, and a page in it can still be linked to; it
 is only not listed. ~(listing? #t)~ is what saying nothing means.
 
+** Search
+
+Every page with a path line has a search box, and ~/~ moves to it. What is
+found is a place: a heading with the text below it, or the top of a page.
+Each definition in the reference of a module has a heading, so a function is
+found by its name, and shown with its signature.
+
+A place is found when it has all the words, in its title or its text, or in
+the title of its page. Capitals do not matter, and a part of a word is enough.
+The whole title comes first, then titles that have the words, names of
+definitions before other headings, and the text last. The first 50 are shown,
+and the first 12 words of a search are looked for.
+
+| ~/_search?q=WORDS~ | a page with what was found                   |
+| ~/_search.json~    | the titles and their links, without the text |
+| ~/_search.js~      | the script that suggests titles in the box   |
+
+The box works without JavaScript; the script only adds the suggestions.
+
+A page that says ~(search? #f)~ is not found. In a folder's ~index.sz~ it
+holds for everything in the folder:
+
+#+BEGIN_SRC text
+(meta (title "Old notes") (search? #f))
+#+END_SRC
+
+Hidden files are never found, but a page in a folder that says
+~(listing? #f)~ is. ~(search? #t)~ is what saying nothing means.
+
+A search looks for changed, new and removed pages first, when that was last
+done more than two seconds ago.
+
 ** How it looks
 
 A path at the top, each step a link; the title and the date; the page; the
 menu. The type is the browser's own: the style sheet sets colours, a column
 and some space, and nothing about fonts. It follows the reader's light or
-dark preference. There is no JavaScript.
+dark preference. The only JavaScript is the script of the search box.
 
 Code is coloured when glasnost knows its language — ~@codeblock[#:lang
 "python"]~, or a Markdown fence that says ~python~ — by its name, an alias,
@@ -149,6 +186,8 @@ goes and moved there, so that a reader never gets half of one. A kept page is
 sent from its file as it is, as any other file is, and never read into memory
 whole.
 
+Its places, which a search reads, are kept beside it as well.
+
 Colouring code is most of the time it takes to make a page. The coloured
 blocks are remembered while glasnost runs, up to about 60 MB of them, so a page that
 is made again colours only the blocks that have changed.
@@ -162,6 +201,8 @@ file, the line, the command — and is not kept.
 | ~(glasnost index)~       | what a folder's menu lists, and in what order               |
 | ~(glasnost layout)~      | the page around it all, its style sheet, and code's colours |
 | ~(glasnost code)~        | the coloured code blocks, and the highlighters              |
+| ~(glasnost places)~      | the headings of a page, with the text below them            |
+| ~(glasnost search)~      | finding places, the page of what was found, and the names   |
 | ~(glasnost server)~      | a bjoweb router for a site                                  |
 | ~(glasnost fingerprint)~ | the hash of the code                                        |
 
@@ -175,10 +216,12 @@ bjo run tests/site.bjo
 bjo run tests/example.bjo
 bjo run tests/toc.bjo
 bjo run tests/code.bjo
+bjo run tests/search.bjo
 #+END_SRC
 
 The site in ~tests/site~ is copied to ~tests/cache/~ and changed there: URLs,
 pages, menus, the include rule, the cache, and the server over HTTP.
+~tests/search.bjo~ writes a small site to ~tests/cache-search/~ and searches it.
 ~tests/example.bjo~ makes every page of the example site, so that it keeps
 working.
 

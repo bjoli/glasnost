@@ -4,9 +4,11 @@
 
 ;; glasnost/src/main.bjo — the program.
 ;;
-;;     glasnost SITE [--cache DIR] [--port N] [--host H]
+;;     glasnost SITE [--cache DIR] [--port N] [--host H] [--lazy]
 ;;
-;; Serves the folder SITE until it is stopped with Ctrl-C. Pages are kept in
+;; Serves the folder SITE until it is stopped with Ctrl-C. Every page is made
+;; when it starts, while it answers already; with --lazy, each is made when it
+;; is asked for, and the rest by the first search. Pages are kept in
 ;; DIR/<fingerprint>, SITE/_cache unless DIR is given; the caches older code
 ;; made there are removed first.
 
@@ -14,14 +16,16 @@
 (import (only (bjoweb server) serve))
 (import (glasnost site))
 (import (glasnost server))
+(import (glasnost search))
 
 (: usage string)
-(def usage "usage: glasnost SITE [--cache DIR] [--port N] [--host H]")
+(def usage "usage: glasnost SITE [--cache DIR] [--port N] [--host H] [--lazy]")
 
 (type (: Options (Record (: root string)
                          (: cache string)
                          (: port int)
-                         (: host string))))
+                         (: host string)
+                         (: lazy bool))))
 
 (: parse-port (-> string (Option int)))
 (defun (parse-port s)
@@ -31,41 +35,53 @@
 
 (: parse-options (-> (Vec string) (Result string Options)))
 (defun (parse-options args)
-  (let go ((left (vec->list args)) (root "") (cache "") (port 8080) (host "127.0.0.1"))
+  (let go ((left (vec->list args)) (root "") (cache "") (port 8080) (host "127.0.0.1") (lazy #f))
     (match left
       (Nil
        (if (string-empty? root)
            (Err "glasnost: which folder is the site?")
-           (Ok (Options (root root) (cache cache) (port port) (host host)))))
+           (Ok (Options (root root) (cache cache) (port port) (host host) (lazy lazy)))))
       ((Cons a more)
        (case a
          ("--cache"
           (match more
-            ((Cons dir rest) (go rest root dir port host))
+            ((Cons dir rest) (go rest root dir port host lazy))
             (Nil (Err "glasnost: --cache needs a folder"))))
          ("--port"
           (match more
             ((Cons n rest)
              (match (parse-port n)
-               ((Some p) (go rest root cache p host))
+               ((Some p) (go rest root cache p host lazy))
                (None (Err (str "glasnost: --port " n " is not a port")))))
             (Nil (Err "glasnost: --port needs a number"))))
          ("--host"
           (match more
-            ((Cons h rest) (go rest root cache port h))
+            ((Cons h rest) (go rest root cache port h lazy))
             (Nil (Err "glasnost: --host needs an address"))))
+         ("--lazy" (go more root cache port host #t))
          (("-h" "--help") (Err "glasnost: a site that is made as it is read"))
          (else
           (cond
             ((string-starts-with? a "-") (Err (str "glasnost: there is no option " a)))
             ((not (string-empty? root)) (Err "glasnost: one site at a time"))
-            (else (go more a cache port host)))))))))
+            (else (go more a cache port host lazy)))))))))
 
 ;; The site, and the old caches beside its own, which are removed.
 (: open-site (-> Options (Tuple Site (Vec string))) #:sync)
 (defun (open-site o)
   (def site (make-site (record-ref o root) #:cache (record-ref o cache)))
   (Tuple site (clear-old-caches! site)))
+
+;; Makes every page that is not kept, and says which could not be made.
+(: make-all (-bjo-> Search void))
+(defbjo (make-all search)
+  (match (sync (blocking (fun () (look-over! search))))
+    ((Ok problems)
+     (loop (:for (Tuple url why) problems)
+           (:do (println (str "glasnost: " url " could not be made: " why))))
+     (def n (page-count search))
+     (println #"glasnost: ${n} ${(if (= n 1) "page is" "pages are")} made, and can be searched"))
+    ((Err e) (println (str "glasnost: the site could not be read: " (.-Message e))))))
 
 (defbjo (main args)
   (match (parse-options (iarray->vec args))
@@ -88,5 +104,10 @@
             (println (str "glasnost: serving " (site-root site)
                           " at http://" (record-ref o host) ":" (int->string (record-ref o port)) "/"))
             (println (str "glasnost: pages are kept in " (site-cache site)))
-            (serve (site-router site) #:port (record-ref o port) #:host (record-ref o host))
+            (def search (make-search site))
+            (with-scope
+              (when (not (record-ref o lazy)) (spawn (make-all search)))
+              (serve (site-router site #:search (Some search))
+                     #:port (record-ref o port)
+                     #:host (record-ref o host)))
             0))))))

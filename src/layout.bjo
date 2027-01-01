@@ -18,7 +18,8 @@
 ;; code blocks with, and the colours are two of VS Code's themes: Light+ for a
 ;; reader who prefers light, Dark+ for one who prefers dark.
 ;;
-;; There is no JavaScript.
+;; A page with a path line has a search box. Its script, `/_search.js`, shows
+;; names as one types; the box works without it.
 
 (export Crumb page-layout builtin-css page-html)
 
@@ -110,7 +111,17 @@
     ".toc-up { margin-left: .5rem; }"
     ".toc-up a { color: var(--muted); text-decoration: none; }"
     ".toc-up a:hover { color: var(--link); }"
-    "p.error { white-space: pre-wrap; }"]
+    "p.error { white-space: pre-wrap; }"
+    ;; The search box, at the right of the path line, and what it suggests.
+    "form.search { float: right; position: relative; margin: 0 0 .25rem 1rem; }"
+    "form.search input { width: 11rem; padding: .1rem .4rem; background: var(--bg); color: var(--fg); border: 1px solid var(--rule); border-radius: 3px; }"
+    "form.search ul { position: absolute; right: 0; z-index: 1; width: 26rem; max-width: 90vw; max-height: 70vh; overflow-y: auto; margin: .2rem 0 0; padding: .25rem 0; list-style: none; background: var(--bg); border: 1px solid var(--rule); box-shadow: 0 4px 12px #0003; }"
+    "form.search a { display: flex; gap: 1rem; justify-content: space-between; padding: .2rem .6rem; text-decoration: none; }"
+    "form.search li[aria-selected=true], form.search li:hover { background: var(--code); }"
+    ".where { color: var(--muted); }"
+    "ol.hits { padding: 0; list-style: none; }"
+    "ol.hits li { margin: 1rem 0; }"
+    "ol.hits p { margin: .15rem 0 0; overflow-wrap: anywhere; }"]
    "\n"))
 
 ;; What every page's <style> says.
@@ -132,15 +143,22 @@
                     " / ")
        "</nav>"))
 
+;; The search box. `query` is what it says to begin with.
+(: search-box (-> string string))
+(defun (search-box query)
+  (str "<form class=\"search\" action=\"/_search\" role=\"search\">"
+       "<input type=\"search\" name=\"q\" placeholder=\"Search\" aria-label=\"Search\" value=\""
+       (escape-attribute query) "\"></form>\n"))
+
 ;; A whole page. `#:content` and `#:menu` are HTML already; either may be "".
 ;; `#:stylesheet` is where the site's own style sheet is, "" when it has none.
 ;; `#:show-title #f` leaves the title out of the header, and keeps it in the
 ;; <title>; the header is left out when there is no date either.
 (: page-layout (-> (#:title string) (#:show-title bool) (#:date string) (#:crumbs (Vec Crumb))
-                   (#:content string) (#:menu string) (#:stylesheet string)
+                   (#:content string) (#:menu string) (#:stylesheet string) (#:query string)
                    string))
 (defun (page-layout #:title "" #:show-title #t #:date "" #:crumbs (vec-empty)
-                    #:content "" #:menu "" #:stylesheet "")
+                    #:content "" #:menu "" #:stylesheet "" #:query "")
   (str "<!DOCTYPE html>\n"
        "<html>\n"
        "<head>\n"
@@ -152,9 +170,10 @@
        (if (string-empty? stylesheet)
            ""
            (str "<link rel=\"stylesheet\" href=\"" (escape-attribute stylesheet) "\">\n"))
+       (if (vec-empty? crumbs) "" "<script src=\"/_search.js\" defer></script>\n")
        "</head>\n"
        "<body>\n"
-       (if (vec-empty? crumbs) "" (str (path-line crumbs) "\n"))
+       (if (vec-empty? crumbs) "" (str (search-box query) (path-line crumbs) "\n"))
        (if (and (not show-title) (string-empty? date))
            ""
            (str "<header>\n"

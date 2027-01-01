@@ -1,0 +1,175 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+;; glasnost/src/places.bjo — the module (glasnost places).
+;;
+;; What can be found in a page: its places. A place is a heading and the text
+;; below it, down to the next heading. The page itself is the first place, with
+;; the text above the first heading.
+;;
+;; Each definition of a module's reference has a heading of its own, so the
+;; names of a reference are places as the sections of a manual are.
+;;
+;; Left out:
+;; - tables of contents, and a reference's index: what they name has a place;
+;; - a heading that only gathers definitions, such as "Functions".
+
+(export Place document-places places->text text->places)
+
+(import (std prelude))
+(import (text json))
+(import (samizdat doc))
+
+;; - `id`: the id of the heading, "" for the page itself.
+;; - `title`: what the heading says, without its number.
+;; - `kind`: what is defined, such as "function"; "" where nothing is.
+;; - `summary`: of a definition, its signature; otherwise "".
+(type (: Place (Record (: id string)
+                       (: title string)
+                       (: kind string)
+                       (: summary string)
+                       (: text string))))
+
+;; ---------------------------------------------------------------------------
+;; From a document
+;; ---------------------------------------------------------------------------
+
+(: class? (-> string string bool))
+(defun (class? class wanted)
+  (loop (:for word (string-split class " ")) (:finish (= word wanted) #t) => #f))
+
+;; The text of a heading or a paragraph: no heading numbers, and no links back
+;; up to an index.
+(: plain (-> (Vec Inline) string))
+(defun (plain xs)
+  (string-trim
+   (inlines->text
+    {vecing x
+            (:for x xs)
+            (:when (match x
+                     ((Span class _) (not (or (= class "heading-number") (= class "doc-up") (= class "toc-up"))))
+                     (_ #t)))})))
+
+;; A place while its text is collected.
+(type (: Open (Record (: id string)
+                      (: title string)
+                      (: kind string #:mutable)
+                      (: summary string #:mutable)
+                      (: parts (ListBuilder string)))))
+
+(: opened (-> string string Open))
+(defun (opened id title)
+  (Open (id id) (title title) (kind "") (summary "") (parts (listbuilder-empty))))
+
+(: closed (-> Open Place))
+(defun (closed o)
+  (Place (id (.id o)) (title (.title o)) (kind (.kind o)) (summary (.summary o))
+         (text (string-join (listbuilder->list (.parts o)) " "))))
+
+;; The first line of a definition's code, which is its signature.
+(: first-line (-> string string))
+(defun (first-line code)
+  (match (string-split-once code "\n")
+    ((Some (Tuple line _)) line)
+    (None code)))
+
+;; The places of the document `doc`, which is called `title`.
+(: document-places (-> string Document (Vec Place)))
+(defun (document-places title doc)
+  (def found (: (listbuilder-empty) (ListBuilder Open)))
+  (def page (opened "" title))
+  (def/mutable here page)
+  (listbuilder-add! found page)
+  (: say! (-> string void))
+  (defun (say! s)
+    (unless (string-empty? s) (listbuilder-add! (.parts here) s)))
+  (: start! (-> string (Vec Inline) void))
+  (defun (start! id xs)
+    (set! here (opened id (plain xs)))
+    (listbuilder-add! found here))
+  (: walk-all (-> (Vec Block) void))
+  (defun (walk-all blocks) (loop (:for b blocks) (:do (walk b))))
+  (: walk (-> Block void))
+  (defun (walk b)
+    (match b
+      ((Heading _ id xs) (start! id xs))
+      ((UnnumberedHeading _ xs) (say! (plain xs)))
+      ((Para xs) (say! (plain xs)))
+      ((CodeBlock _ code) (say! code))
+      ((Figure _ alt caption) (say! alt) (say! (plain caption)))
+      ((Quote inner) (walk-all inner))
+      ((ItemList _ _ items) (loop (:for item items) (:do (walk-all item))))
+      ((LineBlock lines) (loop (:for line lines) (:do (say! (plain line)))))
+      ((DefinitionList entries)
+       (loop (:for (Tuple term definitions) entries)
+             (:do (say! (plain term))
+                  (loop (:for d definitions) (:do (walk-all d))))))
+      ((Div class inner)
+       (cond
+         ((or (class? class "toc") (class? class "doc-index")) unit)
+         ((class? class "doc-entry") (definition inner))
+         (else (walk-all inner))))
+      ((TableBlock t)
+       (say! (plain (record-ref t caption)))
+       (loop (:for row (record-ref t head)) (:do (loop (:for cell row) (:do (say! (plain cell))))))
+       (loop (:for body (record-ref t bodies))
+             (:do (loop (:for row body) (:do (loop (:for cell row) (:do (say! (plain cell)))))))))
+      (Rule unit)
+      ((RawBlock _ _) unit)))
+  ;; A definition of a reference: its name as a heading, a line that says what
+  ;; kind it is, its code, and its text.
+  (: definition (-> (Vec Block) void))
+  (defun (definition blocks)
+    (loop (:for b blocks)
+          (:for i (up-from 0))
+          (:do (match b
+                 ((Para xs) #:when (= i 1) (set! here .kind (plain xs)))
+                 ((CodeBlock _ code) #:when (= i 2)
+                  (set! here .summary (first-line code))
+                  (say! code))
+                 (_ (walk b)))))
+    unit)
+  (walk-all (record-ref doc blocks))
+  ;; Footnotes stand at the end of a page, below whatever is last there.
+  (set! here page)
+  (loop (:for note (record-ref doc notes)) (:do (walk-all note)))
+  (without-gatherers (list->vec (list-map closed (listbuilder->list found)))))
+
+;; `places` without the headings that only gather definitions: those with no
+;; text, where the next place is a definition or such a heading.
+(: without-gatherers (-> (Vec Place) (Vec Place)))
+(defun (without-gatherers places)
+  (def n (vec-length places))
+  (let go ((i (- n 1)) (gathers #f) (kept (: '() (List Place))))
+    (if (< i 0)
+        (list->vec kept)
+        (let ((p (vec-ref places i)))
+          (cond
+            ((and gathers (> i 0) (string-empty? (.text p))) (go (- i 1) #t kept))
+            (else (go (- i 1) (not (string-empty? (.kind p))) (Cons p kept))))))))
+
+;; ---------------------------------------------------------------------------
+;; In a file
+;; ---------------------------------------------------------------------------
+
+;; Places as JSON: an array of `[id, title, kind, summary, text]`.
+(: places->text (-> (Vec Place) string))
+(defun (places->text places)
+  (json->string
+   (JsonArr (freeze {arraying (JsonArr #i[(JsonStr (.id p)) (JsonStr (.title p)) (JsonStr (.kind p))
+                                          (JsonStr (.summary p)) (JsonStr (.text p))])
+                              (:for p places)}))))
+
+;; The places in `text`, or why there are none.
+(: text->places (-> string (Result string (Vec Place))))
+(defun (text->places text)
+  (match (parse-json text)
+    ((Ok (JsonArr items))
+     (Ok {vecing p
+                 (:for item items)
+                 (:when-let (JsonArr #i[(JsonStr id) (JsonStr title) (JsonStr kind) (JsonStr summary) (JsonStr text)])
+                            item)
+                 (:let p (Place (id id) (title title) (kind kind) (summary summary) (text text)))}))
+    ((Ok _) (Err "not an array"))
+    ((Err e) (Err (str e)))))

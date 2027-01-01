@@ -1,9 +1,10 @@
 (meta (title "Made when read, kept until changed")
       (date "2026-09-24"))
 
-Nothing here was built beforehand. The first time a page is asked for,
-glasnost reads its @code{.sz}, makes the HTML, and keeps it. After that it
-serves what it kept, until something the page was made from changes.
+Nothing here had to be built. When glasnost starts, it reads each
+@code{.sz}, makes the HTML, and keeps it. After that it serves what it kept,
+until something the page was made from changes. A page that is asked for before
+its turn is made at once.
 
 @toc
 

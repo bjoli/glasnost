@@ -1,0 +1,271 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+;; glasnost/tests/search.bjo — the places of a page, and finding them.
+;;
+;;     bjo run tests/search.bjo
+;;
+;; The site is written to tests/cache-search first, and changed there. Every
+;; line should start with "ok:".
+
+(import (std prelude))
+(import (std simpletest))
+(import (text json))
+(import (prefix-types (rename (std http client)
+                              (response-status http-status)
+                              (response-header http-header)
+                              (response-text http-text))
+                      "http/"))
+(import (only (bjoweb server) start-server stop-server!))
+(import (samizdat expand))
+(import (samizdat commands))
+(import (glasnost places))
+(import (glasnost search))
+(import (glasnost site))
+(import (glasnost server))
+
+(import/class
+  (PortProbe (: System.Net.Sockets.TcpListener (-> Address int PortProbe)))
+  (Address (: System.Net.IPAddress))
+  (Endpoint (: System.Net.EndPoint))
+  (Object (: System.Object)))
+
+(import/extern
+  (loopback (: System.Net.IPAddress.Loopback Address #:get))
+  (start-probe (: System.Net.Sockets.TcpListener.Start (-> PortProbe void)))
+  (stop-probe (: System.Net.Sockets.TcpListener.Stop (-> PortProbe void)))
+  (bound-to (: System.Net.Sockets.TcpListener.LocalEndpoint (-> PortProbe Endpoint) #:get))
+  (ip-port (: System.Net.IPEndPoint.Port (-> System.Net.IPEndPoint int) #:get)))
+
+(: work string)
+(def work (path-absolute "tests/cache-search"))
+
+(: root string)
+(def root (path-combine work "site"))
+
+(: write! (-> string string void))
+(defun (write! rel text) (raise-err (file-write-text (path-combine root rel) text)))
+
+;; The places of a document, each as "id|title|text".
+(: places-of (-> string (Vec Place)))
+(defun (places-of text)
+  (match (read-document text standard-commands)
+    ((Ok doc) (document-places "The page" doc))
+    ((Err e) (panic! (str "cannot read it: " e)))))
+
+(: in-short (-> (Vec Place) (Vec string)))
+(defun (in-short places)
+  {vecing (str (.id p) "|" (.title p) "|" (.text p)) (:for p places)})
+
+;; The links of what is found, the best first.
+(: found (-> Search string (Vec string)) #:sync)
+(defun (found s query)
+  (match (find-places s query)
+    ((Tuple hits _) {vecing (.url h) (:for h hits)})))
+
+(: check-places (-> void))
+(defun (check-places)
+  (def text "Before.\n\n@section{One}\nFirst @strong{words}.\n\n@subsection{Two & three}\nSecond.")
+  (def places (places-of text))
+  (expect "a page, and its headings with what is below them"
+          (in-short places)
+          ["|The page|Before." "one|One|First words." "two-three|Two & three|Second."])
+  (expect "the table of contents is no text"
+          (in-short (places-of "@toc[]\n\n@section{One}\nFirst."))
+          ["|The page|" "one|One|First."])
+  (expect "written and read again"
+          (match (text->places (places->text places))
+            ((Ok again) (in-short again))
+            ((Err why) [why]))
+          (in-short places))
+  (expect-true "text that is not places"
+               (match (text->places "{")
+                 ((Ok _) #f)
+                 ((Err _) #t))))
+
+(: check-search (-> void) #:sync)
+(defun (check-search)
+  (when (directory-exists? work)
+    (raise-err (directory-delete-tree work)))
+  (loop (:for dir ["guide" "private" "_drafts" "quiet"])
+        (:do (raise-err (directory-create (path-combine root dir)))))
+  (write! "index.sz" "(meta (title \"Kitchen\"))\n\nAbout food.")
+  (write! "bread.sz"
+          "(meta (title \"Bread\"))\n\n@section{Flour}\nRye <or> wheat, \
+           \"fine\".\n\n@section{Flour and water}\nMix them.")
+  (write! "guide/soup.sz" "(meta (title \"Soup\"))\n\nNeeds water and no flour. Smörgås beside it.")
+  (write! "secret.sz" "(meta (title \"Secret flour\") (search? #f))\n\nFlour.")
+  (write! "private/index.sz" "(meta (title \"Private\") (search? #f))")
+  (write! "private/flour.sz" "(meta (title \"My flour\"))\n\nFlour.")
+  (write! "_drafts/flour.sz" "(meta (title \"Draft flour\"))\n\nFlour.")
+  (write! "quiet/index.sz" "(meta (title \"Quiet\") (listing? #f))\n\nNo menu.")
+  (write! "quiet/yeast.sz" "(meta (title \"Yeast\"))\n\nIt rises.")
+  (write! "broken.sz" "Flour.\n\n@nosuchcommand{x}")
+  (def site (make-site root #:cache (path-combine work "pages")))
+  (def s (make-search site))
+  (expect "nothing is read before it is asked" (names-version s) 0)
+  (def problems (look-over! s))
+  (expect "the page that cannot be made is told"
+          (vec-map (fun (p) (match p ((Tuple url _) url))) problems)
+          ["/broken.html"])
+
+  ;; --- what is found, and in what order ---
+  (expect "the same title, then a longer one, then the text"
+          (found s "flour")
+          ["/bread.html#flour" "/bread.html#flour-and-water" "/guide/soup.html"])
+  (expect "every word is needed"
+          (found s "flour water")
+          ["/bread.html#flour-and-water" "/guide/soup.html"])
+  (expect "capitals do not matter"
+          (found s "FLOUR water")
+          ["/bread.html#flour-and-water" "/guide/soup.html"])
+  (expect "nor beyond ASCII" (found s "SMÖRGÅS") ["/guide/soup.html"])
+  (expect "a part of a word" (found s "whea") ["/bread.html#flour"])
+  (expect "a page no menu lists" (found s "rises") ["/quiet/yeast.html"])
+  (expect "a word that is nowhere" (found s "flour zzz") [])
+  (expect "no words" (found s "  ") [])
+  (expect "a word said twice is one word" (found s "whea whea") ["/bread.html#flour"])
+  (expect "twelve different words are looked for, and no more"
+          (Tuple (found s "r y e o w h a t f i n rye zzz") (found s "r y e o w h a t f i zzz"))
+          (Tuple ["/bread.html#flour"] []))
+  (expect "the folder of a page with no title of its own" (found s "kitchen") ["/"])
+  (expect "no more than asked for"
+          (match (find-places s "flour" #:limit 1)
+            ((Tuple hits count) (Tuple (vec-length hits) count)))
+          (Tuple 1 3))
+
+  ;; --- the page of it ---
+  (def page (results-page s "rye <or>"))
+  (expect-true "what matches is marked, and escaped"
+               (string-contains? page "<mark>Rye</mark> <mark>&lt;or&gt;</mark> wheat,"))
+  (expect-true "only what matches" (string-contains? (results-page s "whe") "<mark>whe</mark>at,"))
+  (expect-true "a word with two matches"
+               (string-contains? (results-page s "h t") "w<mark>h</mark>ea<mark>t</mark>,"))
+  (expect-true "a link to the place"
+               (string-contains? page "<a href=\"/bread.html#flour\">Flour</a>"))
+  (def odd (results-page s "\"><script>alert(1)</script>"))
+  (expect "a search that is HTML is text" (string-contains? odd "<script>alert") #f)
+  (expect-true "and stays in the box"
+               (string-contains? odd "value=\"&quot;&gt;&lt;script&gt;alert(1)"))
+  (expect-true "one place" (string-contains? page "<p>One place.</p>"))
+  (expect-true "nothing" (string-contains? (results-page s "zzz") "Nothing has all of these words."))
+
+  ;; --- the names ---
+  (def (Tuple json version) (names-json s))
+  (expect-true "the names are JSON"
+               (match (parse-json json)
+                 ((Ok _) #t)
+                 ((Err _) #f)))
+  (expect-true "with the headings" (string-contains? json "\"flour-and-water\",\"Flour and water\""))
+  (expect "but none the search leaves out"
+          (or (string-contains? json "Secret")
+              (string-contains? json "My flour")
+              (string-contains? json "Draft"))
+          #f)
+
+  ;; --- changes ---
+  (ignore (look-over! s))
+  (expect "the same version while nothing changes" (names-version s) version)
+  (write! "guide/soup.sz" "(meta (title \"Soup\"))\n\nOnly carrots.")
+  (ignore (look-over! s))
+  (expect "a page that is changed" (found s "carrots") ["/guide/soup.html"])
+  (expect "is not found by what it said" (found s "smörgås") [])
+  (expect-true "and the version is another" (not (= (names-version s) version)))
+  (write! "guide/stew.sz" "(meta (title \"Stew\"))\n\nCarrots too.")
+  (raise-err (file-delete (path-combine root "guide" "soup.sz")))
+  (ignore (look-over! s))
+  (expect "a new page, and not one that is gone" (found s "carrots") ["/guide/stew.html"])
+  (write! "broken.sz" "(meta (title \"Mended\"))\n\nWhole.")
+  (expect "a page that is mended" (look-over! s) [])
+  (expect "is found" (found s "mended") ["/broken.html"])
+  (write! "private/index.sz" "(meta (search? perhaps))")
+  (expect-true "a (search? ...) that is not #t or #f"
+               (match (target-html site (resolve site "/private/"))
+                 ((Ok html) (string-contains? html "(search? ...) is #t or #f"))
+                 ((Err why) (string-contains? why "(search? ...) is #t or #f"))))
+
+  ;; --- a site with nothing in it ---
+  (def empty (path-combine work "empty"))
+  (raise-err (directory-create empty))
+  (def nothing (make-search (make-site empty #:cache (path-combine work "none"))))
+  (expect "a site with nothing in it" (look-over! nothing) [])
+  (expect "has nothing to find" (found nothing "flour") []))
+
+;; --- over HTTP ---------------------------------------------------------------
+
+;; A port nobody is listening on, as the OS hands one out.
+(: free-port (-> int))
+(defun (free-port)
+  (def probe (PortProbe. loopback 0))
+  (start-probe probe)
+  (def port
+    (match (cast Object (bound-to probe))
+      ((:is System.Net.IPEndPoint here) (ip-port here))
+      (_ 0)))
+  (stop-probe probe)
+  port)
+
+;; The status, a header's value, and whether the body has `needle` in it.
+(: over-http (-bjo-> http/Request string string string))
+(defbjo (over-http req header needle)
+  (match (fetch req)
+    ((Err e) (str "failed: " (http-error-message e)))
+    ((Ok r)
+     (let* ((code (http-status r))
+            (value (option-ref-or (http-header r header) "-"))
+            (body (match (sync (blocking (fun () (http-text r))))
+                    ((Ok text) text)
+                    ((Err e) (str "failed: " (.-Message e))))))
+       (ignore r)
+       (str (int->string code) " " value (if (string-contains? body needle) " +" " -"))))))
+
+(: tag-of (-bjo-> http/Request string))
+(defbjo (tag-of req)
+  (match (fetch req)
+    ((Err e) (http-error-message e))
+    ((Ok r)
+     (let ((tag (option-ref-or (http-header r "etag") "-")))
+       (ignore r)
+       tag))))
+
+(: check-http (-bjo-> void))
+(defbjo (check-http)
+  (def site
+    (match (sync (blocking (fun () (make-site root #:cache (path-combine work "pages")))))
+      ((Ok s) s)
+      ((Err e) (raise e))))
+  (def port (free-port))
+  (def at (fun (path) (str "http://127.0.0.1:" (int->string port) path)))
+  (with-scope
+    (let ((server (start-server (site-router site) #:port port #:workers 2)))
+      (try
+        (begin
+          (expect
+           "the first search reads the site"
+           (over-http (http-get (at "/_search?q=flour+water")) "content-type" "#flour-and-water")
+           "200 text/html; charset=utf-8 +")
+          (expect "the names"
+                  (over-http (http-get (at "/_search.json")) "content-type" "\"complete\":true")
+                  "200 application/json; charset=utf-8 +")
+          (def tag (tag-of (http-get (at "/_search.json"))))
+          (expect "the same names are not sent twice"
+                  (over-http (http-get (at "/_search.json") #:headers [(Tuple "If-None-Match" tag)])
+                             "etag"
+                             "")
+                  (str "304 " tag " +"))
+          (expect "the script"
+                  (over-http (http-get (at "/_search.js")) "content-type" "search-names")
+                  "200 text/javascript; charset=utf-8 +"))
+        #:finally (stop-server! server)))))
+
+(defbjo (main args)
+  (match (sync (blocking (fun ()
+                           (check-places)
+                           (check-search))))
+    ((Ok _)
+     (check-http)
+     0)
+    ((Err e)
+     (println (str "FAILURE: the checks raised " (.-Message e)))
+     1)))

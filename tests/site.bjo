@@ -145,7 +145,11 @@
                (string-contains? about "@media (prefers-color-scheme: light) {\npre.tm .tm-comment{color:#008000}"))
   (expect-true "and in Dark+ for one who prefers dark"
                (string-contains? about "@media (prefers-color-scheme: dark) {\npre.tm .tm-comment{color:#6A9955}"))
-  (expect-true "no script" (not (string-contains? about "<script")))
+  (expect "one script, the search box's" (vec-length (string-split/vec about "<script")) 2)
+  (expect-true "which waits for the page"
+               (string-contains? about "<script src=\"/_search.js\" defer></script>"))
+  (expect-true "a box that works without it"
+               (string-contains? about "<form class=\"search\" action=\"/_search\""))
   (expect-true "a page with no meta is called by its name"
                (string-contains? (html-at site "/plain.html") "<h1>plain</h1>"))
   (expect-true "the path line of a page further down"

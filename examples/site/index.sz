@@ -2,8 +2,8 @@
 
 This site is served by @link["https://github.com/bjoli/glasnost"]{glasnost}.
 Every page on it is a @code{.sz} file, written in
-@link["https://github.com/bjoli/samizdat"]{samizdat} and made into HTML the
-first time it is asked for. Every folder is a menu of what is in it, like the
+@link["https://github.com/bjoli/samizdat"]{samizdat} and made into HTML by
+glasnost itself. Every folder is a menu of what is in it, like the
 one below, which is this folder's.
 
 To serve it yourself, from glasnost's folder:

@@ -7,6 +7,7 @@
 *.deps.json
 # What the tests generate, and glasnost run on the test site or the example.
 tests/cache/
+tests/cache-search/
 _cache/
 # What `bjo task container` publishes and makes for the image, and bjo publish's
 # default.

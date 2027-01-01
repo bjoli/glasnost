@@ -43,7 +43,7 @@
   ;; The folder, and its (meta ...).
   folder-entries sorting-of listing-of marker-of sort-entries menu-blocks
   ;; A page's (meta ...), and a folder's.
-  title-shown-of
+  title-shown-of searched-of
   ;; What a document is called, and when it is from.
   read-meta describe meta-date
   ;; Names and times.
@@ -307,6 +307,12 @@
 ;; The browser's title still has it. Shown unless it says.
 (: title-shown-of (-> (Option Document) (Result string bool)))
 (defun (title-shown-of doc) (flag-of doc "show-title?"))
+
+;; Whether the search finds the page: `(search? #f)` in its (meta ...) says
+;; not. In a folder's index.sz it says so of everything in the folder. Found
+;; unless it says.
+(: searched-of (-> (Option Document) (Result string bool)))
+(defun (searched-of doc) (flag-of doc "search?"))
 
 ;; Whether the menu puts a slash after a folder's title: `(folder-marker? #f)`
 ;; in its index.sz says not, for a folder whose titles already say what they

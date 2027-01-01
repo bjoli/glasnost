@@ -14,6 +14,13 @@
 ;;     a page that cannot    500, a page that says why: the file, the line,
 ;;       be made                 the command
 ;;
+;; And three paths for the search, which no file of a site can have, since a
+;; name that begins with `_` is hidden:
+;;
+;;     /_search?q=WORDS      a page with the places that were found
+;;     /_search.json         the names, for the box to suggest
+;;     /_search.js           the script of the box
+;;
 ;; Files are served here rather than by Kestrel's static files, which would
 ;; serve a hidden folder's files too, and not a file whose type it does not
 ;; know — a `.bjo` in a menu would be a link to nothing.
@@ -24,11 +31,20 @@
 (export site-router)
 
 (import (std prelude))
+(import (only (std compress) gzip-output-port))
+(import (only (std ports) ClrStream stream->output-port))
 (import (bjoweb core))
 (import (bjoweb router))
 (import (only (samizdat html) escape-html))
 (import (glasnost site))
 (import (glasnost layout))
+(import (glasnost search))
+
+(import/class
+  (MemoryStream (: System.IO.MemoryStream)))
+
+(import/extern
+  (process-start (: System.Environment.TickCount64 (-> long) #:get #:no-raise)))
 
 ;; The answer to a GET for `path`. A page and a file are both sent from the
 ;; disk as they are, a piece at a time, by bjoweb.
@@ -57,10 +73,71 @@
     ((Ok response) response)
     ((Err e) (html (failure-page (.-Message e)) #:status 500))))
 
+;; ---------------------------------------------------------------------------
+;; The search
+;; ---------------------------------------------------------------------------
+
+(: answer-search (-bjo-> Search Request Response))
+(defbjo (answer-search search req)
+  (def query (request-query-or req "q" ""))
+  (match (sync (blocking (fun () (results-page search query))))
+    ((Ok page) (html page))
+    ((Err e) (html (failure-page (.-Message e)) #:status 500))))
+
+(: gzipped (-> string (Array byte)) #:sync)
+(defun (gzipped s)
+  (def out (MemoryStream.))
+  (def bytes (stream->output-port (cast ClrStream out)))
+  (def port (gzip-output-port bytes))
+  (write-string port s)
+  ;; The outer one leaves the inner one open, which holds the last bytes.
+  (close-output-port port)
+  (close-output-port bytes)
+  (.ToArray out))
+
+;; The names. A browser keeps them, and asks each time whether they are still
+;; the same: the tag is their version, and when glasnost started.
+(: answer-names (-bjo-> Search string Request Response))
+(defbjo (answer-names search started req)
+  (match (sync (blocking (fun ()
+                           (def (Tuple json version) (names-json search))
+                           (def tag #"\"${started}-${version}\"")
+                           (def headers [(Tuple "ETag" tag) (Tuple "Cache-Control" "no-cache")
+                                         (Tuple "Vary" "Accept-Encoding")])
+                           (cond
+                             ((= (request-header-or req "If-None-Match" "") tag)
+                              (respond 304 "" #:headers headers))
+                             ((string-contains? (request-header-or req "Accept-Encoding" "") "gzip")
+                              (with-headers (binary (gzipped json) #:content-type "application/json; charset=utf-8")
+                                            (vec-add headers (Tuple "Content-Encoding" "gzip"))))
+                             (else (with-headers (json-text json) headers))))))
+    ((Ok response) response)
+    ((Err e) (json-text "{\"complete\":false,\"pages\":[],\"places\":[]}" #:status 500))))
+
+(: with-headers (-> Response (Vec Header) Response))
+(defun (with-headers response headers)
+  (loop (:for (Tuple name value) headers)
+        (:acc r (folding response (with-header r name value)))
+    => r))
+
+(: script (Array byte))
+(def script (ro-span->array (include-bytes "search.js")))
+
+(: answer-script (-> Request Response))
+(defun (answer-script _)
+  (with-header (binary script #:content-type "text/javascript; charset=utf-8")
+               "Cache-Control" "max-age=600"))
+
 ;; The routes for `site`: every path, by GET, which HEAD is too. Any other
-;; method is answered 405.
-(: site-router (-> Site Router))
-(defun (site-router site)
+;; method is answered 405. `#:search` is a search of the site that is in use
+;; already.
+(: site-router (-> Site (#:search (Option Search)) Router))
+(defun (site-router site #:search None)
   (def handler (bjoroutine (req) (answer-request site req)))
-  (router (route-get "/" handler)
+  (def searching (option-ref-or search (make-search site)))
+  (def started (long->string process-start))
+  (router (route-get "/_search" (bjoroutine (req) (answer-search searching req)))
+          (route-get "/_search.json" (bjoroutine (req) (answer-names searching started req)))
+          (route-get "/_search.js" (bjoroutine (req) (answer-script req)))
+          (route-get "/" handler)
           (route-get "/*path" handler)))

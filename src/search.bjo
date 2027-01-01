@@ -1,0 +1,449 @@
+;; This Source Code Form is subject to the terms of the Mozilla Public
+;; License, v. 2.0. If a copy of the MPL was not distributed with this
+;; file, You can obtain one at http://mozilla.org/MPL/2.0/.
+
+;; glasnost/src/search.bjo — the module (glasnost search).
+;;
+;; Finds places in a site: the headings of its pages, and the text below them.
+;; See (glasnost places).
+;;
+;; - The register is the places of every page, in memory. They are read from
+;;   the files beside the kept pages, so a page that is not kept is made first.
+;; - Before a search the register is brought up to date, if it was last looked
+;;   over more than two seconds ago: pages that have been written since are
+;;   made again, and only their places are read again.
+;; - A search goes through all the places. That takes less than a millisecond
+;;   for two megabytes of text, so there is no index of words.
+;; - A page whose (meta ...) says `(search? #f)` is not found, nor is anything
+;;   in a folder whose index.sz says it.
+;;
+;; As (glasnost site), this reads files and parks its thread.
+
+(export
+  Search make-search look-over! page-count Problem
+  Hit find-places results-page names-json names-version)
+
+(import (std prelude))
+(import (std atomic))
+(import (std parallel))
+(import (text json))
+(import (only (samizdat html) escape-html escape-attribute))
+(import (glasnost index))
+(import (glasnost places))
+(import (glasnost site))
+
+(import/class
+  (DateTime (: System.DateTime)))
+
+(import/extern
+  (milliseconds-now (: System.Environment.TickCount64 (-> long) #:get #:no-raise))
+  (name-in-folder (: System.IO.Path.GetFileName (-> string string))))
+
+;; ---------------------------------------------------------------------------
+;; The register
+;; ---------------------------------------------------------------------------
+
+;; A place, with what a search compares in lower case.
+;; - `words`: the title at its spaces. `parts`: at all but letters and digits.
+(type (: Ready (Record (: place Place)
+                       (: title string)
+                       (: words (Vec string))
+                       (: parts (Vec string))
+                       (: text string))))
+
+;; A page with its places, and when their file was written.
+(type (: PageOf (Record (: url string)
+                        (: title string)
+                        (: written DateTime)
+                        (: places (Vec Ready)))))
+
+;; A page that could not be made: its URL, and why.
+(type (: Problem (Alias (Tuple string string))))
+
+;; - `checked`: when the site was last looked over.
+;; - `version`: a number that changes when the pages do. 0 before the site has
+;;   been looked over once.
+(type (: Register (Record (: pages (Vec PageOf))
+                          (: problems (Vec Problem))
+                          (: checked long)
+                          (: version int)
+                          (: json string))))
+
+(type (: Search #:opaque
+         (Record (: site Site)
+                 (: register (Atomic Register))
+                 ;; 1 while a thread looks the site over.
+                 (: busy (Atomic int)))))
+
+(: nothing-read Register)
+(def nothing-read
+  (Register (pages [])
+            (problems [])
+            (checked 0L)
+            (version 0)
+            (json "{\"complete\":false,\"pages\":[],\"places\":[]}")))
+
+(: make-search (-> Site Search))
+(defun (make-search site)
+  (Search (site site) (register (make-atomic nothing-read)) (busy (make-atomic 0))))
+
+;; How old, in milliseconds, a register may be.
+(: fresh-for long)
+(def fresh-for 2000L)
+
+;; Folders in folders are followed this far, as a link may lead back up.
+(: deepest int)
+(def deepest 16)
+
+;; The pages and folders in the folder whose path has the parts `parts`, itself
+;; first, each as the path that `resolve` takes.
+(: paths-in (-> string (Vec string) (Vec string)) #:sync)
+(defun (paths-in dir parts)
+  (def here (if (vec-empty? parts) "/" (str "/" (string-join parts "/") "/")))
+  (def pages
+    {vecing (str here (page-stem name) ".html")
+            (:for f (raise-err (directory-files dir)))
+            (:let name (name-in-folder (path->string/lossy f)))
+            (:when (and (string-ends-with? name ".sz")
+                        (not (= name "index.sz"))
+                        (not (hidden-name? name))))})
+  (def below
+    (if (>= (vec-length parts) deepest)
+        []
+        {vecing path
+                (:for d (raise-err (directory-subdirectories dir)))
+                (:let sub (path->string/lossy d))
+                (:let name (name-in-folder sub))
+                (:when (not (hidden-name? name)))
+                (:subloop)
+                (:for path (paths-in sub (vec-add parts name)))}))
+  (vec-append [here] (vec-append (vec-sort pages) (vec-sort below))))
+
+;; `s` at every character that is not a letter or a digit.
+(: parts-of (-> string (Vec string)))
+(defun (parts-of s)
+  (words-of {stringing (if (or (char-alphabetic? c) (char-numeric? c)) c #\space) (:for c s)}))
+
+(: words-of (-> string (Vec string)))
+(defun (words-of s)
+  {vecing w (:for w (string-split s " ")) (:when (not (string-empty? w)))})
+
+(: readied (-> Place Ready))
+(defun (readied p)
+  (def title (string-downcase (.title p)))
+  (Ready (place p)
+         (title title)
+         (words (words-of title))
+         (parts (parts-of title))
+         (text (string-downcase (.text p)))))
+
+(: target-url (-> Target string))
+(defun (target-url target)
+  (match target
+    ((Page _ _ parts) (url-of parts))
+    ((Folder _ _ parts) (if (vec-empty? parts) "/" (str (url-of parts) "/")))
+    (_ "/")))
+
+;; The page at `path`, made when it is not kept, or why it cannot be. `known`
+;; is the pages of the register before, by URL.
+(: page-at (-> Site (Map string PageOf) string (Result Problem PageOf)) #:sync)
+(defun (page-at site known path)
+  (def target (resolve site path))
+  (def url (target-url target))
+  (match (try
+           (match (target-file site target)
+             ((Err why) (Err why))
+             ((Ok kept)
+              (def file (places-file kept))
+              (def written (last-written file))
+              (match (map-try-ref known url)
+                ((Some page) #:when (= (.Equals (.written page) written) #t) (Ok page))
+                (_
+                 (match (text->places (raise-err (file-read-text file)))
+                   ((Err why) (Err why))
+                   ((Ok places)
+                    (Ok (PageOf (url url)
+                                (title (if (vec-empty? places) "" (.title (vec-ref places 0))))
+                                (written written)
+                                (places (vec-map readied places))))))))))
+           #:catch (System.IO.IOException System.UnauthorizedAccessException))
+    ((Ok (Ok page)) (Ok page))
+    ((Ok (Err why)) (Err (Tuple url why)))
+    ;; A page that is removed while the site is looked over.
+    ((Err e) (Err (Tuple url (.-Message e))))))
+
+;; The pages a search finds: those with places, and in no folder that has none.
+(: searched (-> (Vec PageOf) (Vec PageOf)))
+(defun (searched pages)
+  (def closed
+    {vecing (.url p)
+            (:for p pages)
+            (:when (and (vec-empty? (.places p)) (string-ends-with? (.url p) "/")))})
+  {vecing p
+          (:for p pages)
+          (:when (and (not (vec-empty? (.places p)))
+                      (not (any? #(string-starts-with? (.url p) &) closed))))})
+
+;; Looks the whole site over: makes the pages that are not kept, several at a
+;; time, and reads the places of those that have changed. Returns the pages
+;; that could not be made.
+;; - One thread does it at a time. Another gets what was known before.
+(: look-over! (-> Search (Vec Problem)) #:sync)
+(defun (look-over! s)
+  (when (= (atomic-compare-and-swap! (.busy s) 1 0) 0)
+    (try
+      (let ()
+        (def before (atomic-ref (.register s)))
+        (def site (.site s))
+        (def known {mapping (Tuple (.url p) p) (:for p (.pages before))})
+        (def results (par-map (fun (path) (page-at site known path)) (paths-in (site-root site) [])))
+        (def pages {vecing p (:for r results) (:when-let (Ok p) r)})
+        (def problems {vecing p (:for r results) (:when-let (Err p) r)})
+        (def same?
+          (and (> (.version before) 0)
+               (= (vec-length pages) (vec-length (.pages before)))
+               (loop (:for a pages)
+                     (:for b (.pages before))
+                     (:finish (not (eq? a b)) #f)
+                 => #t)))
+        (def now milliseconds-now)
+        (atomic-set! (.register s)
+                     (if same?
+                         (record-set before (problems problems) (checked now))
+                         (Register (pages pages)
+                                   (problems problems)
+                                   (checked now)
+                                   (version (+ (.version before) 1))
+                                   (json (json-of (searched pages)))))))
+      #:finally (atomic-set! (.busy s) 0)))
+  (.problems (atomic-ref (.register s))))
+
+;; The number of pages that could be made.
+(: page-count (-> Search int))
+(defun (page-count s) (vec-length (.pages (atomic-ref (.register s)))))
+
+;; The register, looked over when it is too old.
+(: up-to-date (-> Search Register) #:sync)
+(defun (up-to-date s)
+  (def r (atomic-ref (.register s)))
+  (when (or (= (.version r) 0) (> (- milliseconds-now (.checked r)) fresh-for))
+    (ignore (look-over! s)))
+  (atomic-ref (.register s)))
+
+;; ---------------------------------------------------------------------------
+;; The names, for the search box
+;; ---------------------------------------------------------------------------
+
+;; `{"complete": true, "pages": [[url, title] ...],
+;;   "places": [[page, id, title, kind] ...]}`, `page` a place among the pages.
+(: json-of (-> (Vec PageOf) string))
+(defun (json-of pages)
+  (json->string
+   (JsonFields #i[(Tuple "complete" (JsonBool #t))
+                  (Tuple "pages"
+                         (JsonArr (freeze {arraying (JsonArr #i[(JsonStr (.url p))
+                                                                (JsonStr (.title p))])
+                                                    (:for p pages)})))
+                  (Tuple "places"
+                         (JsonArr (freeze {arraying (JsonArr #i[(JsonInt (cast long i))
+                                                                (JsonStr (.id (.place r)))
+                                                                (JsonStr (.title (.place r)))
+                                                                (JsonStr (.kind (.place r)))])
+                                                    (:for p pages)
+                                                    (:for i (up-from 0))
+                                                    (:subloop)
+                                                    (:for r (.places p))})))])))
+
+;; The JSON, and its version. Version 0 is of a site not yet looked over.
+(: names-json (-> Search (Tuple string int)) #:sync)
+(defun (names-json s)
+  (def r (up-to-date s))
+  (Tuple (.json r) (.version r)))
+
+(: names-version (-> Search int))
+(defun (names-version s) (.version (atomic-ref (.register s))))
+
+;; ---------------------------------------------------------------------------
+;; Finding
+;; ---------------------------------------------------------------------------
+
+(type (: Hit (Record (: url string)
+                     (: page-title string)
+                     (: place Place)
+                     (: score int))))
+
+;; How well the word `w` fits a place: 0 when it is not there.
+;; - A name fits better than a heading of text, and a title than the text.
+(: word-score (-> Ready string string int))
+(defun (word-score r page-title w)
+  (def name? (not (string-empty? (.kind (.place r)))))
+  (cond
+    ((vec-contains? (.words r) w) (if name? 1000 600))
+    ((vec-contains? (.parts r) w) (if name? 800 600))
+    ((or (any? #(string-starts-with? & w) (.words r)) (any? #(string-starts-with? & w) (.parts r)))
+     (if name? 600 500))
+    ((string-contains? (.title r) w) (if name? 400 300))
+    ((string-contains? (.text r) w) 100)
+    ((string-contains? page-title w) 80)
+    (else 0)))
+
+;; How many words of a search are looked for. Each one is a pass over the text
+;; of the site, so a search of thousands would take a second.
+(: most-words int)
+(def most-words 12)
+
+;; The words of a search, in lower case: each once, and the first `most-words`.
+(: query-words (-> string (Vec string)))
+(defun (query-words query)
+  (loop (:for w (words-of (string-downcase query)))
+        (:finish (= (vec-length found) most-words) found)
+        (:acc found (folding (: [] (Vec string))
+                             (if (vec-contains? found w) found (vec-add found w))))
+    => found))
+
+;; The places that have every word of `query`, the best first, and how many
+;; there are. At most `#:limit` are returned.
+(: find-places (-> Search string (#:limit int) (Tuple (Vec Hit) int)) #:sync)
+(defun (find-places s query #:limit 50)
+  (def whole (string-trim (string-downcase query)))
+  (def words (query-words whole))
+  (if (vec-empty? words)
+      (Tuple [] 0)
+      (let ()
+        (def hits
+          {vecing h
+                  (:for p (searched (.pages (up-to-date s))))
+                  (:let page-title (string-downcase (.title p)))
+                  (:subloop)
+                  (:for r (.places p))
+                  (:let score (score-of r page-title words whole))
+                  (:when (> score 0))
+                  (:let h (Hit (url (place-url p r))
+                               (page-title (.title p))
+                               (place (.place r))
+                               (score score)))})
+        ;; Of equal score, in the order of the site.
+        (def best (vec-sort-by (fun (a b) (compare (.score b) (.score a))) hits))
+        (Tuple (vec-take best (min limit (vec-length best))) (vec-length hits)))))
+
+(: place-url (-> PageOf Ready string))
+(defun (place-url p r)
+  (def id (.id (.place r)))
+  (if (string-empty? id) (.url p) (str (.url p) "#" id)))
+
+(: score-of (-> Ready string (Vec string) string int))
+(defun (score-of r page-title words whole)
+  (def sum
+    (loop (:for w words)
+          (:let n (word-score r page-title w))
+          (:finish (= n 0) 0)
+          (:acc sum (summing n))
+      => sum))
+  (if (= sum 0)
+      0
+      (- (+ sum (if (= (.title r) whole) 1000 0))
+         ;; The shorter of two titles that fit as well.
+         (min 60 (string-length (.title r))))))
+
+;; ---------------------------------------------------------------------------
+;; The page of what was found
+;; ---------------------------------------------------------------------------
+
+;; `w` as HTML, with each part of it that is one of `words` marked. `words` are in
+;; lower case, and none is empty.
+(: marked (-> string (Vec string) string))
+(defun (marked w words)
+  (def lower (string-downcase w))
+  ;; The first part that is one of `words`: where it begins, and how long it is.
+  ;; The longest, of those that begin at the same character.
+  (def first-part
+    (loop (:for q words)
+          (:when (string-contains? lower q))
+          (:let at (string-length (iarray-ref (string-split lower q) 0)))
+          (:let size (string-length q))
+          (:acc best (folding None
+                              (match best
+                                ((Some (Tuple i n)) #:when (or (< i at) (and (= i at) (>= n size)))
+                                 best)
+                                (_ (Some (Tuple at size))))))
+      => best))
+  (match first-part
+    (None (escape-html w))
+    ;; A few capitals have more characters in lower case, which moves the rest.
+    ((Some _) #:when (not (= (string-length lower) (string-length w)))
+     (str "<mark>" (escape-html w) "</mark>"))
+    ((Some (Tuple at size))
+     (str (escape-html (string-take w at))
+          "<mark>" (escape-html (string-take (string-drop w at) size)) "</mark>"
+          (marked (string-drop w (+ at size)) words)))))
+
+;; Some words of `text` around the first that has one of `words` in it, as HTML
+;; with what matches marked. The beginning when none does.
+(: excerpt (-> string (Vec string) string))
+(defun (excerpt text words)
+  (def all (words-of (string-replace text "\n" " ")))
+  (def n (vec-length all))
+  (: has? (-> string bool))
+  (defun (has? w)
+    (def lower (string-downcase w))
+    (any? #(string-contains? lower &) words))
+  (def at
+    (loop (:for w all)
+          (:for i (up-from 0))
+          (:finish (has? w) i)
+      => 0))
+  (def from (max 0 (- at 8)))
+  (def to (min n (+ from 30)))
+  (str (if (> from 0) "… " "")
+       (string-join {vecing (marked w words) (:for w (vec-slice all from (- to from)))} " ")
+       (if (< to n) " …" "")))
+
+;; "function in (std hashset)": what a place is, and the page it is in.
+(: where-text (-> Hit string))
+(defun (where-text h)
+  (def p (.place h))
+  (cond
+    ((string-empty? (.id p)) "page")
+    ((string-empty? (.kind p)) (str "in " (.page-title h)))
+    (else (str (.kind p) " in " (.page-title h)))))
+
+(: hit-html (-> Hit (Vec string) string))
+(defun (hit-html h words)
+  (def p (.place h))
+  (def title (escape-html (.title p)))
+  (str "<li><a href=\"" (escape-attribute (.url h)) "\">"
+       (if (string-empty? (.kind p)) title (str "<code>" title "</code>"))
+       "</a> <span class=\"where\">" (escape-html (where-text h)) "</span>"
+       (if (string-empty? (.summary p)) "" (str "<p><code>" (escape-html (.summary p)) "</code></p>"))
+       ;; The text of a definition begins with its code, which is above already.
+       (let ((shown (excerpt (if (string-empty? (.summary p))
+                                 (.text p)
+                                 (string-replace (.text p) (.summary p) ""))
+                             words)))
+         (if (string-empty? shown) "" (str "<p>" shown "</p>")))
+       "</li>\n"))
+
+;; The page that answers a search for `query`.
+(: results-page (-> Search string string) #:sync)
+(defun (results-page s query)
+  (def (Tuple hits count) (find-places s query))
+  (def words (query-words query))
+  (def reading? (= (names-version s) 0))
+  (def said
+    (cond
+      (reading? "The site is still being read. Try again in a moment.")
+      ((vec-empty? words) "What are you looking for?")
+      ((= count 0) "Nothing has all of these words.")
+      ((= count 1) "One place.")
+      ((> count (vec-length hits))
+       #"${count} places, of which these are the first ${(vec-length hits)}.")
+      (else #"${count} places.")))
+  (content-page (.site s)
+                (if (vec-empty? words) "Search" (str "Search: " (string-trim query)))
+                (str "<p>" said "</p>\n"
+                     (if (vec-empty? hits)
+                         ""
+                         (str "<ol class=\"hits\">\n"
+                              (string-join {vecing (hit-html h words) (:for h hits)} "")
+                              "</ol>")))
+                #:query query))
